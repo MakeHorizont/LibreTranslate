@@ -29,3 +29,15 @@ Thanks for wanting to report an issue or suggest a feature for LibreTranslate! P
 * You are prepared to provide logs, environment details, and reproduction steps manually
 * You open the issue manually and write the description in your own words. We do not accept AI-generated issue reports
 * You disclose which AI you've used to assist in identifying the problem, if any
+
+
+---
+
+# Local Translation Hub Fork Guidelines (`hub` branch)
+
+This fork extends LibreTranslate into a shared **Local Translation Hub** for desktop and web applications:
+
+- **Never open automated PRs or Issues against upstream `LibreTranslate/LibreTranslate`** (see protocol above). Keep all Hub changes in the `hub` branch of your personal fork and leave `main` as a clean upstream mirror.
+- **Zero Host Paths**: Never commit machine-specific paths (`C:\Users\...`, `E:\...`) into scripts, configs, or docs. Always resolve paths dynamically (`%~dp0`, `$PSScriptRoot`, `__file__`, `%LOCALAPPDATA%`).
+- **AI Integration Standard**: When connecting external applications to this Hub, follow [docs/AI_INTEGRATION.md](docs/AI_INTEGRATION.md) and reuse the zero-dependency clients in `sdk/lt_hub_client.py` and `sdk/lt-hub-client.js`.
+- **Container Standard**: Use the hardened multi-stage [deploy/Containerfile](deploy/Containerfile) and [deploy/compose.kiri.yml](deploy/compose.kiri.yml) (Kiri / Podman, non-root, `tini`, `read_only`, `cap_drop: ALL`) instead of Docker Desktop.

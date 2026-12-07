@@ -178,5 +178,50 @@ def improve_translation_formatting(source, translation, improve_punctuation=True
     if source[0].isupper():
         return translation[0].upper() + translation[1:]
 
+
+def split_delimited_list(text):
+    """Detect a flat delimited list (e.g. 'a, b, c, d, e.') to translate items independently.
+
+    Returns (items, separator, trailing_punct) or None if text looks like prose.
+    """
+    stripped = text.strip()
+    if not stripped or "\n" in stripped:
+        return None
+
+    trailing_punct = ""
+    body = stripped
+    if body.endswith(".") and body.count(".") == 1:
+        trailing_punct = "."
+        body = body[:-1].rstrip()
+
+    semi_count = body.count(";")
+    comma_count = body.count(",")
+    if semi_count >= 4 and semi_count >= comma_count:
+        raw_sep, join_sep = ";", "; "
+    elif comma_count >= 4:
+        raw_sep, join_sep = ",", ", "
+    else:
+        return None
+
+    items = [part.strip() for part in body.split(raw_sep)]
+    items = [item for item in items if item]
+    if len(items) < 5:
+        return None
+
+    word_counts = []
+    for item in items:
+        if any(mark in item for mark in (". ", "? ", "! ")):
+            return None
+        wc = len(item.split())
+        if wc > 8:
+            return None
+        word_counts.append(wc)
+
+    if (sum(word_counts) / len(word_counts)) > 4.0:
+        return None
+
+    return items, join_sep, trailing_punct
+
+
     return translation
 

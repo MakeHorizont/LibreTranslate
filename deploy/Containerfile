@@ -1,0 +1,62 @@
+# syntax=docker/dockerfile:1.7
+# Hardened multi-stage Containerfile for LibreTranslate (Kiri / Podman compatible)
+
+FROM python:3.12-slim-bookworm AS builder
+
+WORKDIR /build
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq \
+    && apt-get install --no-install-recommends -y -qq pkg-config gcc g++ \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir --upgrade pip
+
+COPY pyproject.toml VERSION README.md LICENSE ./
+COPY libretranslate ./libretranslate
+COPY scripts ./scripts
+COPY main.py manage.py wsgi.py babel.cfg ./
+
+RUN /opt/venv/bin/pip install --no-cache-dir Babel==2.12.1 \
+    && /opt/venv/bin/python scripts/compile_locales.py \
+    && /opt/venv/bin/pip install --no-cache-dir gunicorn==23.0.0 . \
+    && find /opt/venv -type d -name "__pycache__" -exec rm -rf {} +
+
+
+FROM python:3.12-slim-bookworm AS runner
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq \
+    && apt-get install --no-install-recommends -y -qq tini \
+    && rm -rf /var/lib/apt/lists/*
+
+# Non-root user invariant (UID/GID 1032)
+RUN groupadd --system --gid 1032 libretranslate \
+    && useradd --system --uid 1032 --gid 1032 --create-home --home-dir /home/libretranslate libretranslate \
+    && mkdir -p /home/libretranslate/.local /app/db \
+    && chown -R 1032:1032 /home/libretranslate /app
+
+WORKDIR /app
+
+COPY --from=builder --chown=1032:1032 /opt/venv /app/venv
+COPY --from=builder --chown=1032:1032 /build/libretranslate /app/libretranslate
+COPY --from=builder --chown=1032:1032 /build/scripts /app/scripts
+COPY --from=builder --chown=1032:1032 /build/VERSION /build/wsgi.py /build/main.py /build/manage.py /app/
+
+ENV PATH="/app/venv/bin:$PATH" \
+    HOME=/home/libretranslate \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    LT_HOST=0.0.0.0 \
+    LT_PORT=5000
+
+USER 1032:1032
+
+EXPOSE 5000
+
+HEALTHCHECK --interval=15s --timeout=4s --start-period=20s --retries=3 \
+    CMD ["/app/venv/bin/python", "/app/scripts/healthcheck.py"]
+
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/app/venv/bin/libretranslate", "--host", "0.0.0.0", "--port", "5000"]

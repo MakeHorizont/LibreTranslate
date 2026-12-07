@@ -1,0 +1,44 @@
+services:
+  libretranslate:
+    build:
+      context: ..
+      dockerfile: deploy/Containerfile
+    image: libretranslate-local:hardened
+    container_name: libretranslate-local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5000:5000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=128M,noexec,nosuid
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      - LT_HOST=0.0.0.0
+      - LT_PORT=5000
+      - LT_LOAD_ONLY=en,ru
+      - LT_THREADS=4
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - libretranslate_models:/home/libretranslate/.local:rw
+      - libretranslate_db:/app/db:rw
+    healthcheck:
+      test: ["CMD", "/app/venv/bin/python", "/app/scripts/healthcheck.py"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 2048M
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+
+volumes:
+  libretranslate_models:
+  libretranslate_db:

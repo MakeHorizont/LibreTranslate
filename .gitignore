@@ -135,3 +135,7 @@ installed_models/
 # Misc
 api_keys.db
 suggestions.db
+
+# Local Hub runtime artifacts
+logs/
+tray/status.ico

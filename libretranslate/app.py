@@ -24,7 +24,7 @@ from werkzeug.utils import secure_filename
 
 from libretranslate import flood, remove_translated_files, scheduler, secret, security, storage, cache
 from libretranslate.glossary import GlossaryTranslator, MAX_WORD_LENGTH, MAX_WORDS, parse_glossary
-from libretranslate.language import model2iso, iso2model, detect_languages, improve_translation_formatting, get_language_with_fallback
+from libretranslate.language import model2iso, iso2model, detect_languages, improve_translation_formatting, get_language_with_fallback, split_delimited_list
 from libretranslate.locales import (
     _,
     _lazy,
@@ -831,32 +831,78 @@ def create_app(args):
         if text_format not in ["text", "html"]:
             abort(400, description=_("%(format)s format is not supported", format=text_format))
 
+        def _translate_segment(seg_text):
+            if glossary:
+                translated, *alts = translator.hypotheses(seg_text, num_alternatives + 1)
+                return translated, filter_unique(alts, translated)
+            hyps = translator.hypotheses(seg_text, num_alternatives + 1)
+            translated = unescape(improve_translation_formatting(seg_text, hyps[0].value))
+            alts = filter_unique(
+                [unescape(improve_translation_formatting(seg_text, hyps[i].value)) for i in range(1, len(hyps))],
+                translated,
+            )
+            return translated, alts
+
+        def _translate_flat_list(parsed_list):
+            items, join_sep, trailing_punct = parsed_list
+            per_item = [_translate_segment(item) for item in items]
+            primary = join_sep.join(t for t, _ in per_item) + trailing_punct
+            if num_alternatives <= 0:
+                return primary, []
+            alts = []
+            for alt_idx in range(num_alternatives):
+                joined = join_sep.join(
+                    item_alts[alt_idx] if alt_idx < len(item_alts) else item_primary
+                    for item_primary, item_alts in per_item
+                ) + trailing_punct
+                alts.append(joined)
+            return primary, filter_unique(alts, primary)
+
+        def _translate_text_value(text):
+            if not translatable:
+                return text, []
+            if text_format == "html":
+                return unescape(str(translate_html(translator, text))), []
+            if "\n" in text:
+                lines = text.splitlines()
+                parsed_lines = [split_delimited_list(line) for line in lines]
+                if any(p is not None for p in parsed_lines):
+                    per_line = []
+                    for line, parsed in zip(lines, parsed_lines):
+                        if parsed is not None:
+                            per_line.append(_translate_flat_list(parsed))
+                        elif line.strip():
+                            per_line.append(_translate_segment(line))
+                        else:
+                            per_line.append(("", []))
+                    primary = "\n".join(t for t, _ in per_line)
+                    if num_alternatives <= 0:
+                        return primary, []
+                    alts = []
+                    for alt_idx in range(num_alternatives):
+                        joined = "\n".join(
+                            l_alts[alt_idx] if alt_idx < len(l_alts) else l_primary
+                            for l_primary, l_alts in per_line
+                        )
+                        alts.append(joined)
+                    return primary, filter_unique(alts, primary)
+            parsed = split_delimited_list(text)
+            if parsed is not None:
+                return _translate_flat_list(parsed)
+            return _translate_segment(text)
+
         try:
+            translator = src_lang.get_translation(tgt_lang)
+            if translator is None:
+                abort(400, description=_("%(tname)s (%(tcode)s) is not available as a target language from %(sname)s (%(scode)s)", tname=_lazy(tgt_lang.name), tcode=tgt_lang.code, sname=_lazy(src_lang.name), scode=src_lang.code))
+            if glossary:
+                translator = GlossaryTranslator(translator, glossary)
+
             if batch:
                 batch_results = []
                 batch_alternatives = []
                 for text in q:
-                    translator = src_lang.get_translation(tgt_lang)
-                    if translator is None:
-                        abort(400, description=_("%(tname)s (%(tcode)s) is not available as a target language from %(sname)s (%(scode)s)", tname=_lazy(tgt_lang.name), tcode=tgt_lang.code, sname=_lazy(src_lang.name), scode=src_lang.code))
-                    if glossary:
-                        translator = GlossaryTranslator(translator, glossary)
-
-                    if translatable:
-                      if text_format == "html":
-                          translated_text = unescape(str(translate_html(translator, text)))
-                          alternatives = [] # Not supported for html yet
-                      elif glossary:
-                          translated_text, *alternatives = translator.hypotheses(text, num_alternatives + 1)
-                          alternatives = filter_unique(alternatives, translated_text)
-                      else:
-                          hypotheses = translator.hypotheses(text, num_alternatives + 1)
-                          translated_text = unescape(improve_translation_formatting(text, hypotheses[0].value))
-                          alternatives = filter_unique([unescape(improve_translation_formatting(text, hypotheses[i].value)) for i in range(1, len(hypotheses))], translated_text)
-                    else:
-                      translated_text = text # Cannot translate, send the original text back
-                      alternatives = []
-
+                    translated_text, alternatives = _translate_text_value(text)
                     batch_results.append(translated_text)
                     batch_alternatives.append(alternatives)
 
@@ -867,27 +913,7 @@ def create_app(args):
                 if num_alternatives > 0:
                     result["alternatives"] = batch_alternatives
             else:
-                translator = src_lang.get_translation(tgt_lang)
-                if translator is None:
-                    abort(400, description=_("%(tname)s (%(tcode)s) is not available as a target language from %(sname)s (%(scode)s)", tname=_lazy(tgt_lang.name), tcode=tgt_lang.code, sname=_lazy(src_lang.name), scode=src_lang.code))
-                if glossary:
-                    translator = GlossaryTranslator(translator, glossary)
-
-                if translatable:
-                  if text_format == "html":
-                      translated_text = unescape(str(translate_html(translator, q)))
-                      alternatives = [] # Not supported for html yet
-                  elif glossary:
-                      translated_text, *alternatives = translator.hypotheses(q, num_alternatives + 1)
-                      alternatives = filter_unique(alternatives, translated_text)
-                  else:
-                      hypotheses = translator.hypotheses(q, num_alternatives + 1)
-                      translated_text = unescape(improve_translation_formatting(q, hypotheses[0].value))
-                      alternatives = filter_unique([unescape(improve_translation_formatting(q, hypotheses[i].value)) for i in range(1, len(hypotheses))], translated_text)
-                else:
-                  translated_text = q # Cannot translate, send the original text back
-                  alternatives = []
-
+                translated_text, alternatives = _translate_text_value(q)
                 result = {"translatedText": translated_text}
 
                 if source_lang == "auto":
